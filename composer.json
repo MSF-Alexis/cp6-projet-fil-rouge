@@ -1,0 +1,15 @@
+{
+    "name": "formation/pret-materiel",
+    "description": "Projet fil rouge : pret de materiel de formation (PHP/MariaDB)",
+    "type": "project",
+    "require": {
+        "php": "^8.6",
+        "ext-pdo": "*",
+        "ext-pdo_mysql": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "PretMateriel\\": "src/"
+        }
+    }
+}
