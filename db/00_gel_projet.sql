@@ -1,0 +1,121 @@
+-- =====================================================================
+-- 00_gel_projet.sql
+-- Gel du projet fil rouge : pret de materiel de formation
+-- Cours de 35 h (module 82 - Transaction et verrous), PHP / MySQL
+-- Fichier de documentation : il ne contient aucune instruction SQL.
+-- Statut : propose le 08/12/2026, a valider avant toute generation de cours.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 1. Perimetre fige
+-- ---------------------------------------------------------------------
+-- Projet     : un centre de formation prete du materiel a ses stagiaires.
+-- Remplace   : le projet Blog du module 84 (decision du formateur).
+-- Tables     : users, items, loans (trois tables, pas d'historique separe).
+-- Donnees    : fictives uniquement.
+-- Hors cours : authentification, sessions, roles, CSRF, PHPUnit, PHPStan,
+--              droits du compte SGBD, NoSQL.
+-- Identite   : l'utilisateur agissant est fourni par le scenario de
+--              laboratoire (identifiant passe au service). Ce n'est pas une
+--              authentification et ne doit pas etre presente comme telle.
+
+-- ---------------------------------------------------------------------
+-- 2. Regles metier figees
+-- ---------------------------------------------------------------------
+-- R1. Un emprunt concerne une seule unite d'un seul materiel.
+-- R2. Emprunter diminue de 1 la quantite disponible du materiel.
+-- R3. Rendre renseigne la date de retour et augmente de 1 la quantite.
+-- R4. Un utilisateur ne consulte et ne rend que ses propres emprunts.
+-- R5. Un emprunt n'est jamais supprime ; un retour le cloture.
+-- R6. Invariant de stock, verifie apres chaque etape (03_invariants.sql) :
+--       quantite disponible = quantite totale - emprunts non rendus.
+-- R7. Un utilisateur peut emprunter plusieurs unites ; aucune limite par
+--     utilisateur n'est definie (a ne pas ajouter sans decision).
+
+-- ---------------------------------------------------------------------
+-- 3. Choix techniques figes
+-- ---------------------------------------------------------------------
+-- Bases           : pret_dev (developpement) et pret_test (verifications).
+-- Moteur          : InnoDB, jeu de caracteres utf8mb4.
+-- Contrainte      : available_quantity <= total_quantity (CHECK, MySQL 8+).
+-- Version MySQL   : image "latest" demandee ; version et digest a relever
+--                   puis a figer lors du commit v0.
+-- PHP             : 8.6.0 demande ; disponibilite de l'image a verifier en v0.
+-- Acces PHP       : PDO, requetes preparees, exceptions, tableaux associatifs.
+-- Structure code  : Composer, chargement automatique PSR-4 des le depart.
+-- Comptes SGBD    : non definis ici (hors perimetre) ; compte de laboratoire
+--                   a creer dans la configuration Docker de v0.
+
+-- ---------------------------------------------------------------------
+-- 4. Commits et livrables (un tag Git par etape)
+-- ---------------------------------------------------------------------
+-- Etape 1 - Poser le projet (4 h)
+--   v0 : laboratoire Docker, bases pret_dev et pret_test, schema, jeu
+--        de donnees, controle d'invariant.
+--   v1 : ItemDao et LoanDao ; emprunt realise par deux ecritures separees.
+--        Probleme a observer : une panne entre les deux laisse un etat faux.
+--
+-- Etape 2 - L'emprunt devient une unite (7 h)
+--   v2 : emprunter et rendre dans une transaction ; rollback prouve par
+--        l'invariant. Le stock est lu puis ecrit (volontairement fragile).
+--        Probleme a observer : deux emprunteurs pour la derniere unite.
+--
+-- Etape 3 - Le dernier exemplaire (6 h)
+--   v3 : mise a jour conditionnelle du stock (available_quantity > 0) ;
+--        colonne version utilisee pour l'operation "corriger l'inventaire"
+--        (formulaire d'ajustement de total_quantity avec version attendue).
+--        Notion : precondition atomique contre version, quand utiliser quoi.
+--
+-- Etape 4 - Ce que voient les connexions (5 h)
+--   v4 : scripts a deux connexions ; comparaison READ COMMITTED et
+--        REPEATABLE READ ; lecture simple contre lecture verrouillante.
+--
+-- Etape 5 - Attentes et interblocages (6 h)
+--   v5 : SELECT ... FOR UPDATE, delai d'attente, interblocage provoque
+--        avec le kit visioconference (webcam + casque), ordre d'acces
+--        unique, reprise bornee de l'unite complete.
+--
+-- Etape 6 - Injection SQL en bref (3 h)
+--   v6 : recherche et tri du catalogue ; demonstration controlee en CLI ;
+--        correction par parametres et liste d'autorisation ; lecture
+--        autonome de la documentation guidee par une fiche de questions.
+--
+-- Etape 7 - Incident et restitution (4 h)
+--   v7 : defaut injecte par le formateur, resolution structuree,
+--        correction, preuve par script, soutenance.
+--
+-- Total : 4 + 7 + 6 + 5 + 6 + 3 + 4 = 35 h.
+
+-- ---------------------------------------------------------------------
+-- 5. Scenarios d'observation figes (donnees de 02_seed.sql)
+-- ---------------------------------------------------------------------
+-- S1 Panne entre deux ecritures : item 1 (Portable), Alice emprunte, la
+--    seconde ecriture est forcee en echec.
+-- S2 Derniere unite : item 2 (Videoprojecteur, 1 unite), Alice et Bob.
+-- S3 Kit : items 3 (Webcam) et 4 (Casque) ; Alice prend 3 puis 4,
+--    Camille prend 4 puis 3.
+-- S4 Recherche catalogue : libelles contenant une apostrophe ou un mot
+--    tres courant, pour la demonstration d'injection.
+
+-- ---------------------------------------------------------------------
+-- 6. Application des fichiers
+-- ---------------------------------------------------------------------
+-- 1. 00_databases.sql   : cree pret_dev et pret_test (administrateur).
+-- 2. 01_schema.sql      : a executer sur CHAQUE base (pret_dev, pret_test).
+-- 3. 02_seed.sql        : a executer sur pret_dev (et pour reinitialiser).
+--                         Efface les donnees de la base ciblee.
+-- 4. 03_invariants.sql  : requetes de controle, resultat attendu indique.
+-- Attention : verifier la base courante avant 02_seed.sql.
+
+-- ---------------------------------------------------------------------
+-- 7. Points restant a valider par le formateur
+-- ---------------------------------------------------------------------
+-- D1. Noms des bases (pret_dev, pret_test) et du projet.
+-- D2. Quantites du jeu de donnees (Portable 5, Videoprojecteur 1,
+--     Webcam 1, Casque 2).
+-- D3. L'operation "corriger l'inventaire" justifie la colonne version ;
+--     sinon retirer la colonne et traiter la concurrence par la seule
+--     precondition de stock.
+-- D4. Pas de date d'echeance de pret dans le modele (non utile aux
+--     notions du cours).
+-- D5. Verification reelle des versions PHP 8.6.0 et MySQL au commit v0.
