@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace PretMateriel\Service;
 
+use Closure;
 use InvalidArgumentException;
+use LogicException;
 use PretMateriel\Dao\ItemDao;
 use PretMateriel\Dao\LoanDao;
 use PretMateriel\Db\TransactionRunner;
@@ -12,10 +14,14 @@ use PretMateriel\Exception\BusinessRuleViolation;
 
 /**
  * Operations de pret. Chaque operation ecrit dans plusieurs tables et
- * s'execute donc dans une seule transaction.
+ * s'execute dans une seule transaction.
  *
- * Attention (etape 3) : le stock est lu puis ecrit avec une valeur calculee.
- * Cette version protege contre une panne, pas contre deux emprunteurs simultanes.
+ * v3 : le stock n'est plus lu puis reecrit. Il est modifie par une instruction
+ * unique et conditionnelle, qui calcule la nouvelle valeur dans la base.
+ *
+ * $labPause : point d'observation de LABORATOIRE, appele entre l'ecriture du
+ * stock et la creation de l'emprunt pour rendre une attente reproductible.
+ * Ne jamais l'utiliser dans une application reelle.
  */
 final class LoanService
 {
@@ -23,6 +29,7 @@ final class LoanService
         private ItemDao $items,
         private LoanDao $loans,
         private TransactionRunner $transactions,
+        private ?Closure $labPause = null,
     ) {
     }
 
@@ -34,17 +41,16 @@ final class LoanService
         }
 
         return $this->transactions->run(function () use ($userId, $itemId): int {
-            $item = $this->items->findById($itemId);
-            if ($item === null) {
-                throw new BusinessRuleViolation('Materiel inconnu.');
+            if ($this->items->decrementAvailableIfPositive($itemId) !== 1) {
+                $item = $this->items->findById($itemId);
+                throw new BusinessRuleViolation(
+                    $item === null ? 'Materiel inconnu.' : 'Aucune unite disponible.'
+                );
             }
 
-            $available = (int) $item['available_quantity'];
-            if ($available < 1) {
-                throw new BusinessRuleViolation('Aucune unite disponible.');
+            if ($this->labPause !== null) {
+                ($this->labPause)();
             }
-
-            $this->items->updateAvailableQuantity($itemId, $available - 1);
 
             return $this->loans->create($userId, $itemId);
         });
@@ -69,13 +75,11 @@ final class LoanService
                 throw new BusinessRuleViolation('Emprunt deja rendu ou introuvable.');
             }
 
-            $itemId = (int) $loan['item_id'];
-            $item = $this->items->findById($itemId);
-            if ($item === null) {
-                throw new BusinessRuleViolation('Materiel inconnu.');
+            if ($this->items->incrementAvailableIfBelowTotal((int) $loan['item_id']) !== 1) {
+                // Le stock est deja au maximum alors qu'un emprunt etait en cours :
+                // donnees incoherentes, ce n'est pas une erreur de l'utilisateur.
+                throw new LogicException('Incoherence : impossible de remettre une unite en stock.');
             }
-
-            $this->items->updateAvailableQuantity($itemId, (int) $item['available_quantity'] + 1);
         });
     }
 }

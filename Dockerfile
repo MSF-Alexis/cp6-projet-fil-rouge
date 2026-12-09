@@ -2,11 +2,12 @@
 FROM php:8.6-apache
 
 RUN apt-get update -qq \
-    && apt-get install -y --no-install-recommends git unzip \
+    && apt-get install -y --no-install-recommends git unzip libonig-dev \
     && rm -rf /var/lib/apt/lists/*
 
+RUN docker-php-ext-install -j"$(nproc)" pdo_mysql mbstring
 # Pilote PDO pour MariaDB/MySQL
-RUN docker-php-ext-install -j"$(nproc)" pdo_mysql
+RUN docker-php-ext-install -j"$(nproc)" pdo_mysql mbstring
 
 # Composer (image officielle)
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer

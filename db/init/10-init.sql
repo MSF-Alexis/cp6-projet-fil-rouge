@@ -1,6 +1,8 @@
 -- 00_databases.sql
 -- A executer avec un compte d'administration du laboratoire.
 -- Aucune base reelle ni donnee reelle n'est concernee.
+DROP DATABASE IF EXISTS pret_dev;
+DROP DATABASE IF EXISTS pret_test;
 
 CREATE DATABASE IF NOT EXISTS pret_dev
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

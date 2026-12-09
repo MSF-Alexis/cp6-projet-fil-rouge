@@ -13,8 +13,17 @@ use PDO;
  * - findById : tableau associatif, ou null si le materiel n'existe pas.
  * - findAll : liste de tableaux associatifs, vide si aucun materiel.
  * - updateAvailableQuantity : 1 si la valeur a change, 0 si le materiel est
- *   absent ou si la valeur etait deja identique.
- * Toute erreur technique (connexion, SQL) reste une exception PDO.
+ *   absent ou si la valeur etait deja identique. (Ecriture d'une valeur
+ *   calculee par l'appelant : exposee a la perte de mise a jour.)
+ * - decrementAvailableIfPositive : 1 si une unite a ete retiree, 0 si le
+ *   materiel est absent ou si le stock est deja a 0.
+ * - incrementAvailableIfBelowTotal : 1 si une unite a ete remise, 0 si le
+ *   materiel est absent ou si le stock est deja egal au total.
+ * - updateDetails : nombre de lignes modifiees, SANS controle de version.
+ * - updateDetailsIfVersion : 1 si la fiche a ete modifiee (la version
+ *   augmente), 0 si le materiel est absent ou si la version attendue n'est
+ *   plus la version courante.
+ * Toute erreur technique (connexion, SQL, contrainte) reste une exception PDO.
  */
 final class ItemDao
 {
@@ -54,6 +63,57 @@ final class ItemDao
             'UPDATE items SET available_quantity = :quantity WHERE id = :id'
         );
         $statement->execute(['quantity' => $newQuantity, 'id' => $id]);
+
+        return $statement->rowCount();
+    }
+
+    public function decrementAvailableIfPositive(int $id): int
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE items
+             SET available_quantity = available_quantity - 1
+             WHERE id = :id AND available_quantity > 0'
+        );
+        $statement->execute(['id' => $id]);
+
+        return $statement->rowCount();
+    }
+
+    public function incrementAvailableIfBelowTotal(int $id): int
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE items
+             SET available_quantity = available_quantity + 1
+             WHERE id = :id AND available_quantity < total_quantity'
+        );
+        $statement->execute(['id' => $id]);
+
+        return $statement->rowCount();
+    }
+
+    public function updateDetails(int $id, string $label, string $category): int
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE items SET label = :label, category = :category WHERE id = :id'
+        );
+        $statement->execute(['label' => $label, 'category' => $category, 'id' => $id]);
+
+        return $statement->rowCount();
+    }
+
+    public function updateDetailsIfVersion(int $id, string $label, string $category, int $expectedVersion): int
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE items
+             SET label = :label, category = :category, version = version + 1
+             WHERE id = :id AND version = :expected_version'
+        );
+        $statement->execute([
+            'label' => $label,
+            'category' => $category,
+            'id' => $id,
+            'expected_version' => $expectedVersion,
+        ]);
 
         return $statement->rowCount();
     }
