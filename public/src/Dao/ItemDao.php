@@ -12,6 +12,10 @@ use PDO;
  * Contrat des retours :
  * - findById : tableau associatif, ou null si le materiel n'existe pas.
  * - findAll : liste de tableaux associatifs, vide si aucun materiel.
+ * - findByIdForUpdate : comme findById, mais la ligne est verrouillee jusqu'a la
+ *   fin de la transaction (lecture verrouillante, derniere version validee).
+ *   A appeler dans une transaction : en autocommit, le verrou est relache
+ *   aussitot et ne protege rien.
  * - updateAvailableQuantity : 1 si la valeur a change, 0 si le materiel est
  *   absent ou si la valeur etait deja identique. (Ecriture d'une valeur
  *   calculee par l'appelant : exposee a la perte de mise a jour.)
@@ -50,6 +54,26 @@ final class ItemDao
             'SELECT id, label, category, total_quantity, available_quantity, version
              FROM items
              WHERE id = :id'
+        );
+        $statement->execute(['id' => $id]);
+        $row = $statement->fetch();
+
+        return $row === false ? null : $this->normalize($row);
+    }
+
+    /**
+     * Lecture verrouillante : lit la derniere version validee de la ligne et la
+     * verrouille jusqu'a la fin de la transaction.
+     *
+     * @return array<string, int|string>|null
+     */
+    public function findByIdForUpdate(int $id): ?array
+    {
+        $statement = $this->pdo->prepare(
+            'SELECT id, label, category, total_quantity, available_quantity, version
+             FROM items
+             WHERE id = :id
+             FOR UPDATE'
         );
         $statement->execute(['id' => $id]);
         $row = $statement->fetch();
