@@ -24,7 +24,7 @@ use PretMateriel\Exception\BusinessRuleViolation;
  *
  * $labPause : point d'observation de LABORATOIRE, appele entre l'ecriture du
  * stock et la creation de l'emprunt (borrow), ou apres le verrouillage du
- * premier materiel (borrowKit), pour rendre une attente reproductible.
+ * premier materiel (borrowKit, swapItem), pour rendre une attente reproductible.
  * Ne jamais l'utiliser dans une application reelle.
  */
 final class LoanService
@@ -115,6 +115,67 @@ final class LoanService
             }
 
             return $loanIds;
+        });
+    }
+
+    /**
+     * Echange un emprunt en cours contre un autre materiel, dans UNE transaction :
+     * l'emprunt $loanId est rendu et un nouvel emprunt de $newItemId est cree.
+     * Retourne l'identifiant du nouvel emprunt.
+     *
+     * Les deux lignes de materiel sont verrouillees dans l'ordre croissant des
+     * identifiants, quel que soit le sens de l'echange, pour que deux echanges croises
+     * ne s'interbloquent pas. Toute verification precede la premiere ecriture. Une
+     * transaction annulee par le moteur est rejouee, au plus trois fois.
+     */
+    public function swapItem(int $userId, int $loanId, int $newItemId): int
+    {
+        if ($userId < 1 || $loanId < 1 || $newItemId < 1) {
+            throw new InvalidArgumentException('Identifiant invalide.');
+        }
+
+        return $this->transactions->runWithRetry(function () use ($userId, $loanId, $newItemId): int {
+            $loan = $this->loans->findByIdForUser($loanId, $userId);
+            if ($loan === null) {
+                throw new BusinessRuleViolation('Emprunt introuvable.');
+            }
+            if ($loan['returned_at'] !== null) {
+                throw new BusinessRuleViolation('Emprunt deja rendu.');
+            }
+
+            $oldItemId = (int) $loan['item_id'];
+            if ($oldItemId === $newItemId) {
+                throw new BusinessRuleViolation('Le materiel demande est deja emprunte.');
+            }
+
+            $ordered = [$oldItemId, $newItemId];
+            sort($ordered);
+
+            foreach ($ordered as $position => $itemId) {
+                $item = $this->items->findByIdForUpdate($itemId);
+                if ($item === null) {
+                    throw new BusinessRuleViolation('Materiel inconnu.');
+                }
+                if ($itemId === $newItemId && (int) $item['available_quantity'] < 1) {
+                    throw new BusinessRuleViolation(sprintf('Aucune unite disponible : %s.', $item['label']));
+                }
+
+                if ($position === 0 && $this->labPause !== null) {
+                    ($this->labPause)();
+                }
+            }
+
+            if ($this->loans->markReturnedForUser($loanId, $userId) !== 1) {
+                throw new BusinessRuleViolation('Emprunt deja rendu ou introuvable.');
+            }
+            if ($this->items->incrementAvailableIfBelowTotal($oldItemId) !== 1) {
+                throw new LogicException('Incoherence : impossible de remettre une unite en stock.');
+            }
+            if ($this->items->decrementAvailableIfPositive($newItemId) !== 1) {
+                throw new LogicException('Incoherence : materiel verrouille mais stock non decrementable.');
+            }
+
+            return $this->loans->create($userId, $newItemId);
         });
     }
 
