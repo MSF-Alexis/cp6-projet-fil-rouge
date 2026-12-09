@@ -1,12 +1,12 @@
 <?php
 
 declare(strict_types=1);
+require __DIR__ . '/../vendor/autoload.php';
 
 use PretMateriel\Dao\ItemDao;
 
 // scripts/try-item-dao.php : essai manuel du DAO items (support de l'etape 1).
 
-require __DIR__ . '/../vendor/autoload.php';
 
 /** @var PDO $pdo */
 $pdo = require __DIR__ . '/../config/database.php';
