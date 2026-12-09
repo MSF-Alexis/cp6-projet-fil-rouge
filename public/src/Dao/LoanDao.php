@@ -9,7 +9,7 @@ use PDO;
 /**
  * Acces aux donnees de la table loans.
  *
- * Regle R4 : toute lecture d'emprunt est filtree par utilisateur.
+ * Regle R4 : toute lecture ou cloture d'emprunt est filtree par utilisateur.
  * Le DAO applique le critere recu ; il n'authentifie personne.
  *
  * Contrat des retours :
@@ -18,6 +18,9 @@ use PDO;
  * - findByIdForUser : tableau associatif, ou null si l'emprunt n'existe pas
  *   ou n'appartient pas a cet utilisateur.
  * - findAllForUser : liste de tableaux associatifs, vide si aucun emprunt.
+ * - markReturnedForUser : 1 si l'emprunt de cet utilisateur vient d'etre
+ *   cloture ; 0 s'il n'existe pas, appartient a un autre utilisateur ou est
+ *   deja rendu.
  */
 final class LoanDao
 {
@@ -65,6 +68,18 @@ final class LoanDao
         $statement->execute(['user_id' => $userId]);
 
         return array_map($this->normalize(...), $statement->fetchAll());
+    }
+
+    public function markReturnedForUser(int $loanId, int $userId): int
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE loans
+             SET returned_at = CURRENT_TIMESTAMP
+             WHERE id = :loan_id AND user_id = :user_id AND returned_at IS NULL'
+        );
+        $statement->execute(['loan_id' => $loanId, 'user_id' => $userId]);
+
+        return $statement->rowCount();
     }
 
     /**
