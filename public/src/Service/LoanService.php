@@ -19,8 +19,12 @@ use PretMateriel\Exception\BusinessRuleViolation;
  * v3 : le stock n'est plus lu puis reecrit. Il est modifie par une instruction
  * unique et conditionnelle, qui calcule la nouvelle valeur dans la base.
  *
+ * v5 : borrowKit emprunte plusieurs materiels d'un coup, dans un ordre d'acces
+ * fixe, avec reprise bornee en cas d'interblocage.
+ *
  * $labPause : point d'observation de LABORATOIRE, appele entre l'ecriture du
- * stock et la creation de l'emprunt pour rendre une attente reproductible.
+ * stock et la creation de l'emprunt (borrow), ou apres le verrouillage du
+ * premier materiel (borrowKit), pour rendre une attente reproductible.
  * Ne jamais l'utiliser dans une application reelle.
  */
 final class LoanService
@@ -53,6 +57,64 @@ final class LoanService
             }
 
             return $this->loans->create($userId, $itemId);
+        });
+    }
+
+    /**
+     * Emprunte plusieurs materiels d'un coup (un "kit") dans UNE transaction :
+     * tout est emprunte, ou rien.
+     *
+     * Les lignes sont verrouillees dans l'ordre croissant des identifiants, quel que
+     * soit l'ordre demande : deux kits qui partagent des materiels s'attendent alors
+     * l'un l'autre au lieu de se bloquer mutuellement (interblocage). Tous les
+     * materiels sont verrouilles et verifies AVANT la premiere ecriture. Une
+     * transaction annulee par le moteur (interblocage, ligne modifiee depuis
+     * l'instantane) est rejouee, au plus trois fois.
+     *
+     * @param list<int> $itemIds
+     * @return list<int> identifiants des emprunts crees, dans l'ordre croissant des materiels
+     */
+    public function borrowKit(int $userId, array $itemIds): array
+    {
+        if ($userId < 1 || $itemIds === []) {
+            throw new InvalidArgumentException('Identifiant invalide.');
+        }
+        foreach ($itemIds as $itemId) {
+            if (!is_int($itemId) || $itemId < 1) {
+                throw new InvalidArgumentException('Identifiant invalide.');
+            }
+        }
+        if (count(array_unique($itemIds)) !== count($itemIds)) {
+            throw new InvalidArgumentException('Un materiel ne peut apparaitre qu\'une fois dans un kit.');
+        }
+
+        $ordered = $itemIds;
+        sort($ordered);
+
+        return $this->transactions->runWithRetry(function () use ($userId, $ordered): array {
+            foreach ($ordered as $position => $itemId) {
+                $item = $this->items->findByIdForUpdate($itemId);
+                if ($item === null) {
+                    throw new BusinessRuleViolation('Materiel inconnu.');
+                }
+                if ((int) $item['available_quantity'] < 1) {
+                    throw new BusinessRuleViolation(sprintf('Aucune unite disponible : %s.', $item['label']));
+                }
+
+                if ($position === 0 && $this->labPause !== null) {
+                    ($this->labPause)();
+                }
+            }
+
+            $loanIds = [];
+            foreach ($ordered as $itemId) {
+                if ($this->items->decrementAvailableIfPositive($itemId) !== 1) {
+                    throw new LogicException('Incoherence : materiel verrouille mais stock non decrementable.');
+                }
+                $loanIds[] = $this->loans->create($userId, $itemId);
+            }
+
+            return $loanIds;
         });
     }
 
