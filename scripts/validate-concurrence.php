@@ -105,11 +105,13 @@ $loanCountForItem = static fn (int $itemId): int => (int) $pdoA
     ->query("SELECT COUNT(*) FROM loans WHERE item_id = {$itemId}")
     ->fetchColumn();
 
+// Les colonnes de quantite sont UNSIGNED : sans CAST, une soustraction negative
+// (total 1 - 2 emprunts) leve l'erreur 1690 au lieu de signaler l'incoherence.
 $invariantOk = static fn (): bool => $pdoA->query(
     'SELECT i.id FROM items i
      LEFT JOIN loans l ON l.item_id = i.id AND l.returned_at IS NULL
      GROUP BY i.id, i.total_quantity, i.available_quantity
-     HAVING i.available_quantity <> i.total_quantity - COUNT(l.id)'
+     HAVING CAST(i.available_quantity AS SIGNED) <> CAST(i.total_quantity AS SIGNED) - COUNT(l.id)'
 )->fetchAll() === [];
 
 // --- C1 : perte de mise a jour SANS protection ---------------------------------
