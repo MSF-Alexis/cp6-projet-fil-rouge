@@ -7,8 +7,12 @@ declare(strict_types=1);
 // de la grille d'evaluation (40 points). Il n'ecrit rien dans le depot.
 //
 // Usage :
-//   php check-depot.php [--racine=CHEMIN] [--json]
+//   php check-depot.php [--racine=CHEMIN] [--essais=N] [--json]
 // --racine : racine du depot de l'apprenant (defaut : dossier courant).
+// --essais : nombre maximal d'executions des deux scripts a DEUX PROCESSUS
+//            (validate-interblocage.php et validate-epreuve.php). Defaut : 1.
+//            Un script qui echoue puis reussit est signale "instable" : lire ses echecs avant
+//            de decider si l'apprenant est en cause.
 //
 // Travaille avec la base pret_test (via les scripts de validation) : aucune autre session
 // ne doit l'utiliser pendant l'execution.
@@ -32,6 +36,7 @@ $suite = [
     'validate-interblocage.php',
     'validate-incident.php',
 ];
+$twoProcessScripts = ['validate-interblocage.php', 'validate-epreuve.php'];
 
 /** @return array{code: int, output: string} */
 function runAndCapture(string $directory, string $script): array
@@ -76,11 +81,11 @@ function runAndCapture(string $directory, string $script): array
 }
 
 /** @return array{pass: int, fail: int, skip: int, lines: list<string>} */
-function countLines(string $output, string $prefixPattern = '/./'): array
+function countLines(string $output, string $labelPattern = '/./'): array
 {
     $count = ['pass' => 0, 'fail' => 0, 'skip' => 0, 'lines' => []];
     foreach (preg_split('/\R/', $output) ?: [] as $line) {
-        if (preg_match('/^(PASS|FAIL|SKIP)  (.*)$/', $line, $match) !== 1 || preg_match($prefixPattern, $match[2]) !== 1) {
+        if (preg_match('/^(PASS|FAIL|SKIP)  (.*)$/', $line, $match) !== 1 || preg_match($labelPattern, $match[2]) !== 1) {
             continue;
         }
         $count[strtolower($match[1])]++;
@@ -90,15 +95,45 @@ function countLines(string $output, string $prefixPattern = '/./'): array
     return $count;
 }
 
+/** @return array{run: array{code: int, output: string}, green: bool, attempts: int, failures: list<string>} */
+function runScript(string $directory, string $script, int $maxAttempts): array
+{
+    $failures = [];
+    $attempts = 0;
+    $run = ['code' => -1, 'output' => ''];
+    $green = false;
+    while ($attempts < $maxAttempts && !$green) {
+        $attempts++;
+        $run = runAndCapture($directory, $script);
+        $lines = countLines($run['output']);
+        $green = $run['code'] === 0 && $lines['fail'] === 0 && $lines['pass'] > 0;
+        if (!$green && $failures === []) {
+            foreach ($lines['lines'] as $line) {
+                if (str_starts_with($line, 'FAIL')) {
+                    $failures[] = $line;
+                }
+            }
+            if ($failures === []) {
+                $failures[] = 'Aucune ligne FAIL : code de sortie ' . $run['code'] . ', ' . trim(substr($run['output'], 0, 300));
+            }
+        }
+    }
+
+    return ['run' => $run, 'green' => $green, 'attempts' => $attempts, 'failures' => $failures];
+}
+
 if (PHP_SAPI !== 'cli') {
     exit('Cet outil se lance en ligne de commande.' . PHP_EOL);
 }
 
 $root = getcwd() ?: '.';
 $asJson = false;
+$maxAttemptsTwoProcess = 1;
 foreach (array_slice($argv, 1) as $argument) {
     if (str_starts_with($argument, '--racine=')) {
         $root = substr($argument, strlen('--racine='));
+    } elseif (str_starts_with($argument, '--essais=')) {
+        $maxAttemptsTwoProcess = max(1, (int) substr($argument, strlen('--essais=')));
     } elseif ($argument === '--json') {
         $asJson = true;
     }
@@ -111,48 +146,52 @@ if (!is_file($root . '/vendor/autoload.php') || !is_dir($root . '/scripts')) {
 }
 
 $report = [];
+$allFailures = [];
 $suiteGreen = true;
 foreach ($suite as $script) {
     if (!is_file($root . '/scripts/' . $script)) {
-        $report[$script] = ['etat' => 'ABSENT', 'pass' => 0, 'fail' => 0, 'skip' => 0];
+        $report[$script] = ['etat' => 'ABSENT', 'pass' => 0, 'fail' => 0, 'skip' => 0, 'essais' => 0];
         $suiteGreen = false;
         continue;
     }
-    $run = runAndCapture($root, $script);
-    $lines = countLines($run['output']);
-    $green = $run['code'] === 0 && $lines['fail'] === 0 && $lines['pass'] > 0;
+    $attemptsAllowed = in_array($script, $twoProcessScripts, true) ? $maxAttemptsTwoProcess : 1;
+    $result = runScript($root, $script, $attemptsAllowed);
+    $lines = countLines($result['run']['output']);
+    $etat = $result['green'] ? ($result['attempts'] > 1 ? 'instable' : 'vert') : 'ROUGE';
     $report[$script] = [
-        'etat' => $green ? 'vert' : 'ROUGE',
+        'etat' => $etat,
         'pass' => $lines['pass'],
         'fail' => $lines['fail'],
         'skip' => $lines['skip'],
+        'essais' => $result['attempts'],
     ];
-    $suiteGreen = $suiteGreen && $green;
+    if ($result['failures'] !== []) {
+        $allFailures[$script] = $result['failures'];
+    }
+    $suiteGreen = $suiteGreen && $result['green'];
 }
 
-$epreuve = ['etat' => 'ABSENT', 'pass' => 0, 'fail' => 0, 'skip' => 0];
+$epreuve = ['etat' => 'ABSENT', 'pass' => 0, 'fail' => 0, 'skip' => 0, 'essais' => 0];
 $passE19 = 0;
 $passE10 = 0;
 $skipE10 = 0;
-$failingLines = [];
 if (is_file($root . '/scripts/validate-epreuve.php')) {
-    $run = runAndCapture($root, 'validate-epreuve.php');
-    $all = countLines($run['output']);
-    $e19 = countLines($run['output'], '/^E[1-9] /');
-    $e10 = countLines($run['output'], '/^E10 /');
-    $passE19 = $e19['pass'];
+    $result = runScript($root, 'validate-epreuve.php', $maxAttemptsTwoProcess);
+    $output = $result['run']['output'];
+    $all = countLines($output);
+    $passE19 = countLines($output, '/^E[1-9] /')['pass'];
+    $e10 = countLines($output, '/^E10 /');
     $passE10 = $e10['pass'];
     $skipE10 = $e10['skip'];
     $epreuve = [
-        'etat' => $run['code'] === 0 && $all['fail'] === 0 && $all['pass'] > 0 ? 'vert' : 'ROUGE',
+        'etat' => $result['green'] ? ($result['attempts'] > 1 ? 'instable' : 'vert') : 'ROUGE',
         'pass' => $all['pass'],
         'fail' => $all['fail'],
         'skip' => $all['skip'],
+        'essais' => $result['attempts'],
     ];
-    foreach ($all['lines'] as $line) {
-        if (str_starts_with($line, 'FAIL')) {
-            $failingLines[] = $line;
-        }
+    if ($result['failures'] !== []) {
+        $allFailures['validate-epreuve.php'] = $result['failures'];
     }
 }
 $report['validate-epreuve.php'] = $epreuve;
@@ -175,6 +214,7 @@ if ($asJson) {
     echo json_encode([
         'racine' => $root,
         'scripts' => $report,
+        'echecs' => $allFailures,
         'points' => ['suite' => $pointsSuite, 'e1_e9' => $pointsE19, 'e10' => $pointsE10, 'total' => $total],
         'note' => $note,
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), PHP_EOL;
@@ -182,16 +222,19 @@ if ($asJson) {
 }
 
 echo 'Depot : ', $root, PHP_EOL, PHP_EOL;
-echo str_pad('script', 30), str_pad('etat', 8), str_pad('PASS', 6), str_pad('FAIL', 6), 'SKIP', PHP_EOL;
+echo str_pad('script', 30), str_pad('etat', 10), str_pad('PASS', 6), str_pad('FAIL', 6), str_pad('SKIP', 6), 'essais', PHP_EOL;
 foreach ($report as $script => $line) {
-    echo str_pad($script, 30), str_pad($line['etat'], 8), str_pad((string) $line['pass'], 6),
-        str_pad((string) $line['fail'], 6), $line['skip'], PHP_EOL;
+    echo str_pad($script, 30), str_pad($line['etat'], 10), str_pad((string) $line['pass'], 6),
+        str_pad((string) $line['fail'], 6), str_pad((string) $line['skip'], 6), $line['essais'], PHP_EOL;
 }
 
-if ($failingLines !== []) {
-    echo PHP_EOL, 'Verifications en echec dans validate-epreuve.php :', PHP_EOL;
-    foreach (array_slice($failingLines, 0, 10) as $line) {
-        echo '  ', $line, PHP_EOL;
+if ($allFailures !== []) {
+    echo PHP_EOL, 'Echecs releves (premiere execution en echec de chaque script) :', PHP_EOL;
+    foreach ($allFailures as $script => $lines) {
+        echo '  ', $script, PHP_EOL;
+        foreach (array_slice($lines, 0, 10) as $line) {
+            echo '    ', $line, PHP_EOL;
+        }
     }
 }
 

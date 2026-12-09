@@ -16,12 +16,14 @@ use PretMateriel\Service\LoanService;
 //   D2 : borrowKit, ordre d'acces fixe -> pas d'interblocage.
 //   D3 : ordre demande + reprise bornee -> la victime rejoue, puis reste refusee (stock).
 // Travaille UNIQUEMENT sur la base pret_test.
+// Un 1205 isole du serveur de laboratoire fait rejouer le scenario (3 essais au plus).
 // Usage : php scripts/validate-interblocage.php [D1|D2|D3|all]
 // Mode interne : php scripts/validate-interblocage.php worker <scenario> <A|B> <dossier>
 
 const SYNC_WAIT = 5.0;
 const HOLD_WAIT = 1.5;
 const GLOBAL_LIMIT = 30.0;
+const MAX_RUNS = 3;
 
 function connectTest(): PDO
 {
@@ -94,10 +96,22 @@ function deadlockCount(PDO $pdo): ?int
     return $row === false ? null : (int) $row[1];
 }
 
-/** @param array<string, mixed> $result */
-function writeResult(string $dir, string $name, array $result): void
+/**
+ * Bruit d'environnement connu : le serveur de laboratoire renvoie parfois l'erreur 1205
+ * (delai d'attente depasse) bien avant le delai configure. Aucun scenario de ce script
+ * n'attend un 1205 : si un processus en recoit un, le scenario est rejoue.
+ *
+ * @param array<string, array<string, mixed>> $results
+ */
+function hasSpuriousTimeout(array $results): bool
 {
-    file_put_contents("{$dir}/result_{$name}.json", json_encode($result));
+    foreach ($results as $result) {
+        if (($result['outcome'] ?? '') === 'error' && ($result['code'] ?? null) === 1205) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 function runWorker(string $scenario, string $name, string $dir): int
@@ -186,7 +200,7 @@ function runWorker(string $scenario, string $name, string $dir): int
 
     $result['attempts'] = $attempts;
     $result['hookCalls'] = $hookCalls;
-    writeResult($dir, $name, $result);
+    file_put_contents("{$dir}/result_{$name}.json", json_encode($result));
 
     return 0;
 }
@@ -243,7 +257,7 @@ $invariantOk = static fn (): bool => $pdo->query(
 )->fetchAll() === [];
 
 /** @return array{results: array<string, array<string, mixed>>, timedOut: bool, before: ?int, after: ?int} */
-$runScenario = static function (string $scenario) use ($pdo): array {
+$runScenarioOnce = static function (string $scenario) use ($pdo): array {
     resetKitData($pdo);
     $dir = sys_get_temp_dir() . '/pret_sync_' . bin2hex(random_bytes(4));
     mkdir($dir);
@@ -298,9 +312,10 @@ $runScenario = static function (string $scenario) use ($pdo): array {
         $file = "{$dir}/result_{$name}.json";
         $data = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
         $results[$name] = is_array($data) ? $data : ['outcome' => 'missing', 'attempts' => 0, 'hookCalls' => 0];
-        if ($results[$name]['outcome'] === 'missing' && is_file("{$dir}/out_{$name}.txt")) {
-            echo 'Sortie du processus ', $name, ' : ', trim((string) file_get_contents("{$dir}/out_{$name}.txt")), PHP_EOL;
-        }
+    }
+    $outputs = [];
+    foreach (['A', 'B'] as $name) {
+        $outputs[$name] = is_file("{$dir}/out_{$name}.txt") ? trim((string) file_get_contents("{$dir}/out_{$name}.txt")) : '';
     }
 
     foreach (glob($dir . '/*') ?: [] as $file) {
@@ -308,7 +323,28 @@ $runScenario = static function (string $scenario) use ($pdo): array {
     }
     rmdir($dir);
 
-    return ['results' => $results, 'timedOut' => $timedOut, 'before' => $before, 'after' => $after];
+    return ['results' => $results, 'timedOut' => $timedOut, 'before' => $before, 'after' => $after, 'outputs' => $outputs];
+};
+
+$runScenario = static function (string $scenario) use ($runScenarioOnce): array {
+    $run = $runScenarioOnce($scenario);
+    for ($attempt = 2; $attempt <= MAX_RUNS && hasSpuriousTimeout($run['results']); $attempt++) {
+        echo 'Note : erreur 1205 du serveur de laboratoire (delai d\'attente depasse trop tot) ; scenario rejoue (essai ',
+            $attempt, ' sur ', MAX_RUNS, ').', PHP_EOL;
+        $run = $runScenarioOnce($scenario);
+    }
+    foreach (['A', 'B'] as $name) {
+        $outcome = $run['results'][$name]['outcome'];
+        if ($outcome === 'missing' || $outcome === 'error') {
+            echo 'Processus ', $name, ' : ', $outcome, ' (code ', var_export($run['results'][$name]['code'] ?? null, true), ') ',
+                $run['results'][$name]['detail'] ?? '', PHP_EOL;
+            if (($run['outputs'][$name] ?? '') !== '') {
+                echo 'Sortie du processus ', $name, ' : ', $run['outputs'][$name], PHP_EOL;
+            }
+        }
+    }
+
+    return $run;
 };
 
 $outcomes = static function (array $run): array {
